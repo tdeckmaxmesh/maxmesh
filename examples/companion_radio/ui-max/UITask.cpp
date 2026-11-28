@@ -10,6 +10,7 @@
 #include "UITask.h"
 #include "../DataStore.h"
 #include "MxLog.h"
+#include <SD.h>
 #include <esp_task_wdt.h>
 #ifdef ESP32_USE_LITTLEFS
 #include <LittleFS.h>
@@ -1117,6 +1118,28 @@ void UITask::serialCommand(char* line) {
     Serial.printf("hanging %u s\n", (unsigned)secs); Serial.flush();
     while (millis() - t0 < secs * 1000UL) { }
     Serial.println("OK survived");
+    return;
+  }
+  if (strcmp(line, "!sdtest") == 0) {          // test console: detect the microSD card (read-only), list its top folder
+    uint32_t t0 = millis();
+    bool ok = SD.begin(MAX_SD_CS, board.spi, 4000000, "/sd", 5, false);
+    if (!ok) {
+      Serial.printf("OK no SD card found (none inserted, or not FAT16/FAT32) (%u ms)\n", (unsigned)(millis() - t0));
+      SD.end(); digitalWrite(MAX_SD_CS, HIGH);
+      return;
+    }
+    uint8_t t = SD.cardType();
+    const char* tn = t == CARD_MMC ? "MMC" : t == CARD_SD ? "SDSC" : t == CARD_SDHC ? "SDHC/SDXC" : "unknown";
+    Serial.printf("SD card: %s, card %llu MB, file system %llu MB, used %llu MB (%u ms)\n", tn,
+                  SD.cardSize() / (1024ULL * 1024), SD.totalBytes() / (1024ULL * 1024), SD.usedBytes() / (1024ULL * 1024),
+                  (unsigned)(millis() - t0));
+    File root = SD.open("/");
+    int n = 0;
+    for (File e = root.openNextFile(); e && n < 25; e = root.openNextFile(), n++)
+      Serial.printf("  %s%s  %u\n", e.name(), e.isDirectory() ? "/" : "", (unsigned)e.size());
+    if (root) root.close();
+    SD.end(); digitalWrite(MAX_SD_CS, HIGH);
+    Serial.println("OK");
     return;
   }
   if (strcmp(line, "!bootlog") == 0) {          // test console: start list + last run report + this run
