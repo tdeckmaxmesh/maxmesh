@@ -43,6 +43,8 @@ bool mxSdConsole(const char* line) {
     if (!mkParents(path)) { Serial.println("ERR mkdir"); return true; }
     File f = SD.open(path, FILE_WRITE);
     if (!f) { Serial.println("ERR open"); return true; }
+    static bool big_rx = false;   // the USB receive buffer is 256 bytes by default: a 1 KB chunk would overflow it
+    if (!big_rx) { Serial.setRxBufferSize(4096); big_rx = true; }
     Serial.println("READY");
     static uint8_t buf[1024];
     uint32_t crc = 0, got = 0; bool ok = true;
