@@ -9,6 +9,8 @@
 
 #include "UITask.h"
 #include "../DataStore.h"
+#include "MxLog.h"
+#include <esp_task_wdt.h>
 #ifdef ESP32_USE_LITTLEFS
 #include <LittleFS.h>
 #include "MxStorage.h"
@@ -163,6 +165,11 @@ void UITask::begin(DisplayDriver* display, SensorManager* sensors, NodePrefs* no
 
   loadCfg();
   _store.begin(MXFS);
+  mxLogBegin(MXFS, bc_reason);
+  // a hung main loop used to freeze the device until the reset button (no record). Now the task watchdog
+  // restarts it after 60 s and the log above shows where it was.
+  esp_task_wdt_init(60, true);
+  enableLoopWDT();
   spell.begin(MXFS);
 
   // A full reset (reset button, flat battery) loses the clock; MeshCore then guesses from
@@ -349,6 +356,7 @@ void UITask::checkLowBattery(bool at_boot) {
 }
 
 void UITask::lowBatteryShutdown() {
+  mxEv(EV_POWEROFF, 3); mxLogFlushNow(MXFS, rtc_clock.getCurrentTime());
   _store.saveIfNeeded(true);
   the_mesh.uiFlushContacts();
   the_mesh.savePrefs();
@@ -854,6 +862,7 @@ bool UITask::onUnhandledResponse(const ContactInfo& from, uint32_t tag, const ui
 // can't see the device. When USB power appears after we've slept, save and restart
 // (takes ~3 s; the screen keeps showing the last image meanwhile).
 void UITask::usbPluggedAfterSleep() {
+  mxEv(EV_USB_RESTART); mxLogFlushNow(MXFS, rtc_clock.getCurrentTime());
   _store.saveIfNeeded(true);
   the_mesh.savePrefs();
   // say what's happening, so the restart doesn't look like a crash
@@ -884,10 +893,11 @@ void UITask::handleButton() {
   bool latched = board.takeButtonPress();
   if (s_inject_tap) { s_inject_tap = false; latched = true; delay(2); }   // as if a tap woke us      // catches taps we were too busy/asleep to see
   uint32_t now = millis();
-  if ((down || latched) && !_btn_prev) { _btn_down = now; _btn_long_done = false; _btn_prev = true; }
+  if ((down || latched) && !_btn_prev) { _btn_down = now; _btn_long_done = false; _btn_prev = true; mxEv(EV_BTN, (down ? 1 : 0) | (latched ? 2 : 0)); }
   if (down && !_btn_long_done && now - _btn_down > 2500) {
     _btn_long_done = true;
     // power off
+    mxEv(EV_POWEROFF, 1); mxLogFlushNow(MXFS, rtc_clock.getCurrentTime());
     _store.saveIfNeeded(true);
     the_mesh.savePrefs();
     the_mesh.uiFlushContacts();
@@ -907,8 +917,8 @@ void UITask::handleButton() {
     uint32_t gap = (_scr == SCR_LOCK) ? 800 : 2000;
     if (!_btn_long_done && now - _btn_last_toggle > gap) {
       _btn_last_toggle = now;
-      if (_scr == SCR_LOCK) back();            // unlock: quick partial refresh
-      else { go(SCR_LOCK); _need_full = true; }   // lock: clean full refresh
+      if (_scr == SCR_LOCK) { mxEv(EV_UNLOCK); back(); }            // unlock: quick partial refresh
+      else { mxEv(EV_LOCK, 1); go(SCR_LOCK); _need_full = true; }   // lock: clean full refresh
       applyLights();
       _last_input = now;
       _dirty = true;
@@ -1102,6 +1112,17 @@ void UITask::serialCommand(char* line) {
     Serial.println("OK");
     return;
   }
+  if (strncmp(line, "!hang ", 6) == 0) {         // test console: block the main loop N seconds (watchdog test)
+    uint32_t secs = strtoul(line + 6, nullptr, 10), t0 = millis();
+    Serial.printf("hanging %u s\n", (unsigned)secs); Serial.flush();
+    while (millis() - t0 < secs * 1000UL) { }
+    Serial.println("OK survived");
+    return;
+  }
+  if (strcmp(line, "!bootlog") == 0) {          // test console: start list + last run report + this run
+    mxLogPrint(MXFS);
+    return;
+  }
   if (strcmp(line, "!tap") == 0) {              // test console: a side-button tap through the real button code
     s_inject_tap = true;
     Serial.println("OK");
@@ -1206,8 +1227,9 @@ void UITask::loop() {
     if (k == MK_ALT + 'e') k = MK_BOTTOM;   // end
     if (k == MK_ALT + 't') k = MK_TOP;      // top
     bc_key = k; bc_scr = _scr; bc_modal = _modal; bcMark(BC_KEY);
+    mxEv(EV_KEY, k);
     if (_scr == SCR_LOCK) continue;   // locked: only the side (BOOT) button unlocks
-    if (k == MK_ALT + 'l') { go(SCR_LOCK); applyLights(); _need_full = true; continue; }
+    if (k == MK_ALT + 'l') { mxEv(EV_LOCK, 3); go(SCR_LOCK); applyLights(); _need_full = true; continue; }
     if (keyboard.log_raw) Serial.printf("KEY decoded=%d '%c'\n", k, (k >= 32 && k < 127) ? k : '?');
     if (k == MK_MIC) {
       _cfg.kb_light = !_cfg.kb_light; applyLights(); saveCfg();
@@ -1266,6 +1288,7 @@ void UITask::loop() {
 
   // auto-lock
   if (_cfg.lock_secs && _scr != SCR_LOCK && (int32_t)(now - _last_input) > (int32_t)(_cfg.lock_secs * 1000UL)) {
+    mxEv(EV_LOCK, 2);
     go(SCR_LOCK);          // an open dialog (and what was typed) is kept for after unlocking
     applyLights();
     _need_full = true;
@@ -1279,6 +1302,7 @@ void UITask::loop() {
     if (f) { f.write((uint8_t*)&t, 4); f.close(); }
   }
   _store.saveIfNeeded(_scr == SCR_LOCK);
+  mxLogLoop(MXFS, rtc_clock.getCurrentTime());
 #ifdef ESP32_USE_LITTLEFS
   // tidy leftovers of an old storage layout, a step at a time, only while locked and idle
   static uint32_t s_cleanup_next = 0;
@@ -1290,6 +1314,7 @@ void UITask::loop() {
   if (_dirty) {
     _dirty = false;
     bc_scr = _scr; bc_modal = _modal; bcMark(BC_RENDER);
+    mxEv(EV_RENDER, _scr);
     render();
   }
   bcMark(BC_IDLE);
@@ -2746,8 +2771,8 @@ void UITask::modalDone(bool ok) {
       toast("Message history cleared");
       break;
     }
-    case P_REBOOT: _store.saveIfNeeded(true); the_mesh.savePrefs(); the_mesh.uiFlushContacts(); delay(100); ESP.restart(); break;
-    case P_POWER_OFF: _btn_long_done = false; _store.saveIfNeeded(true); the_mesh.savePrefs(); the_mesh.uiFlushContacts();
+    case P_REBOOT: mxLogFlushNow(MXFS, rtc_clock.getCurrentTime()); _store.saveIfNeeded(true); the_mesh.savePrefs(); the_mesh.uiFlushContacts(); delay(100); ESP.restart(); break;
+    case P_POWER_OFF: mxEv(EV_POWEROFF, 2); mxLogFlushNow(MXFS, rtc_clock.getCurrentTime()); _btn_long_done = false; _store.saveIfNeeded(true); the_mesh.savePrefs(); the_mesh.uiFlushContacts();
       _disp->startFrame(); font(3); g().setCursor(20, 150); g().print("Powered off");
       _disp->forceFullRefresh(); _disp->commit(); board.powerOff(); break;
     default: break;

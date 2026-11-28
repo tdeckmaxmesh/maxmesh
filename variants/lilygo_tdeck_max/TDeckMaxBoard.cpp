@@ -28,6 +28,8 @@
 #define DRV_CONTROL3 0x1D
 
 static volatile bool s_btn_pressed = false;
+// event log (companion UI); weak so builds without the UI still link
+extern void mxEv(uint8_t type, uint32_t a) __attribute__((weak));
 static void IRAM_ATTR buttonIsr() { s_btn_pressed = true; }
 
 bool TDeckMaxBoard::takeButtonPress() {
@@ -248,6 +250,7 @@ void TDeckMaxBoard::lightSleepUntilEvent(uint32_t max_ms) {
   if (digitalRead(MAX_KB_INT) == LOW) return;
   if (digitalRead(MAX_BOOT_BTN) == LOW) return;
 
+  if (mxEv) mxEv(1 /*EV_SLEEP*/, max_ms);
   Serial.flush();
   esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
   if (max_ms > 0) esp_sleep_enable_timer_wakeup((uint64_t)max_ms * 1000ULL);
@@ -271,6 +274,8 @@ void TDeckMaxBoard::lightSleepUntilEvent(uint32_t max_ms) {
 
   esp_light_sleep_start();
   bool woke_by_pin = esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_GPIO;
+  uint32_t wake_info = (uint32_t)esp_sleep_get_wakeup_cause() | (gpio_get_level((gpio_num_t)MAX_BOOT_BTN) == 0 ? 0x100 : 0) |
+                       (gpio_get_level((gpio_num_t)MAX_KB_INT) == 0 ? 0x200 : 0) | (gpio_get_level((gpio_num_t)P_LORA_DIO_1) ? 0x400 : 0);
 
   gpio_wakeup_disable((gpio_num_t)P_LORA_DIO_1);
   gpio_wakeup_disable((gpio_num_t)MAX_KB_INT);
@@ -285,6 +290,8 @@ void TDeckMaxBoard::lightSleepUntilEvent(uint32_t max_ms) {
     s_btn_pressed = true;
   gpio_set_intr_type((gpio_num_t)P_LORA_DIO_1, GPIO_INTR_POSEDGE);    // RadioLib's rising-edge ISR
   portEXIT_CRITICAL(&mux);
+  if (woke_by_pin && !(wake_info & 0x600)) wake_info |= 0x100;   // unexplained pin wake = the side button
+  if (mxEv) mxEv(2 /*EV_WAKE*/, wake_info);
 }
 
 void TDeckMaxBoard::powerOff() {
