@@ -27,7 +27,8 @@ double MxMap::metersPerPixel(double lat, int z) {
 }
 
 void MxMap::open() {
-  if (_opened) return;
+  // forget cached tiles (and "no tile here" answers): the card may have changed since the last visit
+  for (auto& t : _cache) { t.z = -1; t.used = 0; }
   _opened = true;
   _sd_ok = mxSdMount();
   if (!_sd_ok) return;
@@ -36,7 +37,7 @@ void MxMap::open() {
     String s = f.readStringUntil('\n'); f.close();
     int a, b; float la, lo;
     if (sscanf(s.c_str(), "%d %d %f %f", &a, &b, &la, &lo) == 4 && a >= 0 && b <= 20 && a <= b) {
-      zmin = a < 3 ? 3 : a; zmax = b;
+      zmin = a < 3 ? 3 : a; zmax = b; _tiles_known = true;
       if (!has_center) center(la, lo);
     }
   }
@@ -69,8 +70,9 @@ void MxMap::pan(int dx, int dy) {
 
 void MxMap::zoomBy(int dz) {
   z += dz;
+  int top = _tiles_known ? zmax : 18;   // with map tiles on the card, stop at their deepest level
   if (z < 3) z = 3;
-  if (z > 18) z = 18;
+  if (z > top) z = top;
 }
 
 // ---- drawing helpers ----

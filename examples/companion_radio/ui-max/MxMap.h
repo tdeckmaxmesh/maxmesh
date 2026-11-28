@@ -37,7 +37,7 @@ public:
   static double metersPerPixel(double lat, int z);
 
 private:
-  bool _sd_ok = false, _opened = false, _tiles_drawn = false;
+  bool _sd_ok = false, _opened = false, _tiles_drawn = false, _tiles_known = false;
   struct Tile { int z, x, y; bool present; uint32_t used; uint8_t* data; };
   Tile _cache[12] = {};
   uint32_t _clock = 0;
