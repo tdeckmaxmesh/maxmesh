@@ -16,7 +16,7 @@ Needs: pip install osmium pillow numpy
 """
 import argparse, math, os, sys, time
 import numpy as np
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageFilter
 
 try:
     import osmium
@@ -39,7 +39,7 @@ ROAD = {  # class -> (first zoom, widths by zoom offset from 8 .. 15+, cased)
     "primary":     (9,  [1, 1, 2, 2, 3, 4, 6, 8]),
     "secondary":   (10, [1, 1, 1, 2, 2, 3, 5, 7]),
     "tertiary":    (11, [1, 1, 1, 1, 2, 3, 4, 6]),
-    "minor":       (13, [1, 1, 1, 1, 1, 1, 3, 5]),   # residential / unclassified / living_street / road
+    "minor":       (13, [1, 1, 1, 1, 1, 1, 2, 5]),   # residential / unclassified / living_street / road
     "service":     (15, [1, 1, 1, 1, 1, 1, 1, 2]),
     "path":        (14, [1, 1, 1, 1, 1, 1, 1, 1]),   # track / path / footway / cycleway / bridleway (dashed)
 }
@@ -105,6 +105,17 @@ class Collector(osmium.SimpleHandler):
             pass
 
 
+ABBR = [("North ", "N "), ("South ", "S "), ("East ", "E "), ("West ", "W "), (" Street", " St"),
+        (" Avenue", " Ave"), (" Road", " Rd"), (" Boulevard", " Blvd"), (" Drive", " Dr"), (" Lane", " Ln"),
+        (" Court", " Ct"), (" Place", " Pl"), (" Highway", " Hwy"), (" Parkway", " Pkwy"), (" Circle", " Cir"),
+        (" Terrace", " Ter"), (" Trail", " Trl"), (" Loop", " Lp"), (" Northwest", " NW"), (" Northeast", " NE"),
+        (" Southwest", " SW"), (" Southeast", " SE"), (" North", " N"), (" South", " S"), (" East", " E"), (" West", " W")]
+def short(name):
+    for a, b in ABBR:
+        name = name.replace(a, b)
+    return name
+
+
 def load_font(size, bold=False):
     for name in (["arialbd.ttf", "DejaVuSans-Bold.ttf"] if bold else ["arial.ttf", "DejaVuSans.ttf"]):
         for d in ("C:/Windows/Fonts", "/usr/share/fonts/truetype/dejavu", "/Library/Fonts"):
@@ -131,12 +142,20 @@ def main():
         return (clat - dlat, clon - dlon, clat + dlat, clon + dlon)
     s, w, n, e = bbox(args.radius + 3)           # a little margin so lines leaving the area are drawn
 
+    import pickle
+    cache = os.path.join(args.out, f"cache_{clat:.4f}_{clon:.4f}_{args.radius:g}.pkl")
     col = Collector((s, w, n, e))
-    for p in args.pbf:
-        t0 = time.time()
-        print(f"reading {p} ...", flush=True)
-        col.apply_file(p, locations=True, idx="flex_mem")
-        print(f"  {time.time() - t0:.0f} s: {len(col.lines)} lines, {len(col.areas)} water areas, {len(col.places)} places", flush=True)
+    if os.path.exists(cache):
+        col.lines, col.areas, col.places = pickle.load(open(cache, "rb"))
+        print(f"using cached OSM data {cache}")
+    else:
+        for p in args.pbf:
+            t0 = time.time()
+            print(f"reading {p} ...", flush=True)
+            col.apply_file(p, locations=True, idx="flex_mem")
+            print(f"  {time.time() - t0:.0f} s: {len(col.lines)} lines, {len(col.areas)} water areas, {len(col.places)} places", flush=True)
+        os.makedirs(args.out, exist_ok=True)
+        pickle.dump((col.lines, col.areas, col.places), open(cache, "wb"))
 
     Z = args.zmax
     # project everything once at zmax
@@ -186,6 +205,7 @@ def main():
                 size = CH * 256 + 2 * M
                 img = Image.new("L", (size, size), 255)
                 d = ImageDraw.Draw(img)
+                d.fontmode = "1"
                 # chunk bounds in zmax px for selecting features
                 qx0, qy0 = ox / sc, oy / sc
                 qx1, qy1 = (ox + size) / sc, (oy + size) / sc
@@ -208,7 +228,7 @@ def main():
                 if wm.any():
                     yy, xx = np.mgrid[0:size, 0:size]
                     pat = ((xx + oy + yy + ox) % 3 == 0)     # light diagonal hatch, fixed to the map grid
-                    a = np.array(img); a[wm & pat] = 0; img = Image.fromarray(a); d = ImageDraw.Draw(img)
+                    a = np.array(img); a[wm & pat] = 0; img = Image.fromarray(a); d = ImageDraw.Draw(img); d.fontmode = "1"
                     if z >= 11:
                         for i in sel(ab):
                             pts = tr(areas[i][0])
@@ -257,40 +277,58 @@ def main():
                 taken = []
                 if z >= 14:
                     seen = set()
+                    cands = {}
                     for i in idx:
                         kind, name, c = lines[i]
-                        if not name or name in seen: continue
+                        if not name: continue
                         if z == 14 and kind not in ("motorway", "trunk", "primary", "secondary", "tertiary"): continue
                         p = tr(c)
-                        best, bj = 0, -1
-                        for j in range(len(p) - 1):
-                            L = math.hypot(p[j + 1][0] - p[j][0], p[j + 1][1] - p[j][1])
-                            if L > best: best, bj = L, j
-                        f = fonts[(10, False)]
-                        tw = d.textlength(name, font=f)
-                        if bj < 0 or best < tw + 10: continue
-                        (xa, ya), (xb, yb) = p[bj], p[bj + 1]
+                        # longest run of segments that keeps roughly the same direction (within ~12 degrees)
+                        j = 0
+                        while j < len(p) - 1:
+                            k = j + 1
+                            a0 = math.atan2(p[k][1] - p[j][1], p[k][0] - p[j][0])
+                            while k + 1 < len(p):
+                                a1 = math.atan2(p[k + 1][1] - p[k][1], p[k + 1][0] - p[k][0])
+                                if abs((a1 - a0 + math.pi) % (2 * math.pi) - math.pi) > 0.21: break
+                                k += 1
+                            L = math.hypot(p[k][0] - p[j][0], p[k][1] - p[j][1])
+                            mx, my = (p[j][0] + p[k][0]) / 2, (p[j][1] + p[k][1]) / 2
+                            if 0 <= mx < size and 0 <= my < size and L > cands.get(name, (0,))[0]:
+                                cands[name] = (L, p[j], p[k])
+                            j = k
+                    for name, (best, pa, pb) in sorted(cands.items(), key=lambda kv: -kv[1][0]):
+                        f = fonts[(11, True)]
+                        label = short(name)
+                        tw = d.textlength(label, font=f)
+                        if best < tw + 8: continue
+                        name = label
+                        (xa, ya), (xb, yb) = pa, pb
                         ang = math.degrees(math.atan2(yb - ya, xb - xa))
                         if ang > 90: ang -= 180
                         if ang < -90: ang += 180
                         mx, my = (xa + xb) / 2, (ya + yb) / 2
-                        lab = Image.new("L", (int(tw) + 6, 16), 0)
+                        lab = Image.new("L", (int(tw) + 8, 18), 0)
                         ld = ImageDraw.Draw(lab)
-                        ld.text((3, 1), name, font=f, fill=255, stroke_width=2, stroke_fill=128)
-                        rot = lab.rotate(-ang, expand=True, resample=Image.NEAREST)
-                        bx, by = int(mx - rot.width / 2), int(my - rot.height / 2)
-                        box = (bx, by, bx + rot.width, by + rot.height)
+                        ld.fontmode = "1"                       # crisp pixels, no grey edges
+                        ld.text((4, 2), name, font=f, fill=255)
+                        halo = lab.filter(ImageFilter.MaxFilter(5))
+                        if abs(ang) > 2:
+                            lab = lab.rotate(-ang, expand=True, resample=Image.NEAREST)
+                            halo = halo.rotate(-ang, expand=True, resample=Image.NEAREST)
+                        bx, by = int(mx - lab.width / 2), int(my - lab.height / 2)
+                        box = (bx, by, bx + lab.width, by + lab.height)
+                        if box[0] < M or box[1] < M or box[2] > size - M or box[3] > size - M: continue   # would be cut at the chunk edge
                         if any(not (box[2] < b[0] or box[0] > b[2] or box[3] < b[1] or box[1] > b[3]) for b in taken): continue
-                        ra = np.array(rot)
+                        ta, ha = np.array(lab) > 127, np.array(halo) > 127
                         a = np.array(img)
                         sx0, sy0 = max(bx, 0), max(by, 0)
-                        sx1, sy1 = min(bx + rot.width, size), min(by + rot.height, size)
+                        sx1, sy1 = min(bx + lab.width, size), min(by + lab.height, size)
                         if sx1 <= sx0 or sy1 <= sy0: continue
-                        sub = ra[sy0 - by:sy1 - by, sx0 - bx:sx1 - bx]
                         reg = a[sy0:sy1, sx0:sx1]
-                        reg[sub == 128] = 255     # halo
-                        reg[sub == 255] = 0       # text
-                        img = Image.fromarray(a); d = ImageDraw.Draw(img)
+                        reg[ha[sy0 - by:sy1 - by, sx0 - bx:sx1 - bx]] = 255     # halo
+                        reg[ta[sy0 - by:sy1 - by, sx0 - bx:sx1 - bx]] = 0       # text
+                        img = Image.fromarray(a); d = ImageDraw.Draw(img); d.fontmode = "1"
                         taken.append(box); seen.add(name)
                 # place names
                 for kind, name, px, py in places:
@@ -301,6 +339,7 @@ def main():
                     f = fonts[({3: 16, 2: 14, 1: 12, 0: 11}[cls], cls >= 2)]
                     tw = d.textlength(name, font=f)
                     box = (x - tw / 2 - 3, y - 9, x + tw / 2 + 3, y + 9)
+                    if box[0] < M or box[1] < M or box[2] > size - M or box[3] > size - M: continue
                     if any(not (box[2] < b[0] or box[0] > b[2] or box[3] < b[1] or box[1] > b[3]) for b in taken): continue
                     d.text((x - tw / 2, y - 8), name, font=f, fill=0, stroke_width=2, stroke_fill=255)
                     taken.append(box)
