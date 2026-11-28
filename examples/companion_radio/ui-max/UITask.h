@@ -1,4 +1,5 @@
 #pragma once
+#include "MxMap.h"
 
 // Full on-device UI for the LilyGo T-Deck MAX (e-paper + QWERTY keyboard).
 
@@ -11,7 +12,7 @@
 
 enum Screen : uint8_t {
   SCR_HOME, SCR_CONVS, SCR_CHAT, SCR_CHANNELS, SCR_CONTACTS, SCR_CONTACT_MENU,
-  SCR_INFO, SCR_ADMIN, SCR_HEARD, SCR_GPS, SCR_SETTINGS, SCR_DEVICE, SCR_LOCK
+  SCR_INFO, SCR_ADMIN, SCR_HEARD, SCR_GPS, SCR_SETTINGS, SCR_DEVICE, SCR_LOCK, SCR_MAP
 };
 
 enum Modal : uint8_t { MODAL_NONE, MODAL_INPUT, MODAL_CONFIRM, MODAL_PICK };
@@ -62,8 +63,8 @@ class UITask : public AbstractUITask {
   Screen _scr = SCR_HOME;
   Screen _stack[10];
   int _sp = 0;
-  int _sel[13] = { 0 };       // selection per screen
-  int _top[13] = { 0 };       // first visible row per screen
+  int _sel[14] = { 0 };       // selection per screen
+  int _top[14] = { 0 };       // first visible row per screen
   bool _dirty = true;
   bool _need_full = false;
 
@@ -212,6 +213,13 @@ class UITask : public AbstractUITask {
   void drawAdmin();    void keyAdmin(int k);
   void drawHeard();    void keyHeard(int k);
   void drawGps();      void keyGps(int k);
+  void drawMap();      void keyMap(int k);
+  void buildMapPts();
+  MxMap _map;
+  MapPt* _mpts = nullptr;
+  int _mn = 0, _mfilter = 0;
+  uint8_t _msel_pub[32] = { 0 };
+  bool _msel = false;
   void drawSettings(); void keySettings(int k);
   void drawDevice();   void keyDevice(int k);
   void drawLock();

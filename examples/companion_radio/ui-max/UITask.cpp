@@ -11,6 +11,7 @@
 #include "../DataStore.h"
 #include "MxLog.h"
 #include <SD.h>
+#include "MxSD.h"
 #include <esp_task_wdt.h>
 #ifdef ESP32_USE_LITTLEFS
 #include <LittleFS.h>
@@ -1120,8 +1121,9 @@ void UITask::serialCommand(char* line) {
     Serial.println("OK survived");
     return;
   }
+  if (mxSdConsole(line)) return;
   if (strncmp(line, "!sdls ", 6) == 0) {        // test console: list a folder on the microSD card (read-only)
-    if (!SD.begin(MAX_SD_CS, board.spi, 4000000, "/sd", 5, false)) { Serial.println("OK no SD card"); SD.end(); digitalWrite(MAX_SD_CS, HIGH); return; }
+    if (!mxSdMount()) { Serial.println("OK no SD card"); return; }
     File dir = SD.open(line + 6);
     int n = 0; uint64_t bytes = 0; int files = 0, dirs = 0;
     if (dir && dir.isDirectory()) {
@@ -1132,16 +1134,14 @@ void UITask::serialCommand(char* line) {
       Serial.printf("  (%d folders, %d files, %llu KB in this folder)\n", dirs, files, bytes / 1024);
     } else Serial.println("  not a folder");
     if (dir) dir.close();
-    SD.end(); digitalWrite(MAX_SD_CS, HIGH);
     Serial.println("OK");
     return;
   }
   if (strcmp(line, "!sdtest") == 0) {          // test console: detect the microSD card (read-only), list its top folder
     uint32_t t0 = millis();
-    bool ok = SD.begin(MAX_SD_CS, board.spi, 4000000, "/sd", 5, false);
+    bool ok = mxSdMount();
     if (!ok) {
       Serial.printf("OK no SD card found (none inserted, or not FAT16/FAT32) (%u ms)\n", (unsigned)(millis() - t0));
-      SD.end(); digitalWrite(MAX_SD_CS, HIGH);
       return;
     }
     uint8_t t = SD.cardType();
@@ -1154,7 +1154,6 @@ void UITask::serialCommand(char* line) {
     for (File e = root.openNextFile(); e && n < 25; e = root.openNextFile(), n++)
       Serial.printf("  %s%s  %u\n", e.name(), e.isDirectory() ? "/" : "", (unsigned)e.size());
     if (root) root.close();
-    SD.end(); digitalWrite(MAX_SD_CS, HIGH);
     Serial.println("OK");
     return;
   }
@@ -1292,6 +1291,7 @@ void UITask::loop() {
       case SCR_ADMIN: keyAdmin(k); break;
       case SCR_HEARD: keyHeard(k); break;
       case SCR_GPS: keyGps(k); break;
+      case SCR_MAP: keyMap(k); break;
       case SCR_SETTINGS: keySettings(k); break;
       case SCR_DEVICE: keyDevice(k); break;
       default: break;
@@ -1593,6 +1593,7 @@ void UITask::render() {
     case SCR_ADMIN: drawAdmin(); break;
     case SCR_HEARD: drawHeard(); break;
     case SCR_GPS: drawGps(); break;
+    case SCR_MAP: drawMap(); break;
     case SCR_SETTINGS: drawSettings(); break;
     case SCR_DEVICE: drawDevice(); break;
     case SCR_LOCK: drawLock(); break;
@@ -1609,7 +1610,7 @@ struct HomeItem { char key; const char* label; };
 static const HomeItem HOME_ITEMS[] = {
   { 'm', "Messages" }, { 'c', "Channels" }, { 'k', "Contacts" }, { 'r', "Repeaters & Rooms" },
   { 'h', "Heard nearby" }, { 'z', "Send advert" }, { 'f', "Send flood advert" },
-  { 'g', "GPS & location" }, { 'e', "Settings" }, { 'i', "Device info" }, { 'l', "Lock screen" },
+  { 'p', "Map" }, { 'g', "GPS & location" }, { 'e', "Settings" }, { 'i', "Device info" }, { 'l', "Lock screen" },
 };
 #define NUM_HOME (int)(sizeof(HOME_ITEMS) / sizeof(HOME_ITEMS[0]))
 
@@ -1647,10 +1648,11 @@ void UITask::keyHome(int k) {
     case 4: _nheard = the_mesh.getRecentlyHeard(_heard, 16); go(SCR_HEARD); break;
     case 5: doAdvert(false); break;
     case 6: doAdvert(true); break;
-    case 7: go(SCR_GPS); break;
-    case 8: go(SCR_SETTINGS); break;
-    case 9: go(SCR_DEVICE); break;
-    case 10: go(SCR_LOCK); applyLights(); _need_full = true; break;
+    case 7: _map.open(); _msel = false; go(SCR_MAP); _need_full = true; break;
+    case 8: go(SCR_GPS); break;
+    case 9: go(SCR_SETTINGS); break;
+    case 10: go(SCR_DEVICE); break;
+    case 11: mxEv(EV_LOCK, 3); go(SCR_LOCK); applyLights(); _need_full = true; break;
   }
 }
 
@@ -2318,6 +2320,129 @@ void UITask::keyHeard(int k) {
 // ======================================================================
 //  GPS
 // ======================================================================
+
+// ======================================================================
+//  MAP
+// ======================================================================
+
+static double s_ref_lat, s_ref_lon;
+static const MapPt* s_sort_pts;
+static double distKm(double la1, double lo1, double la2, double lo2, double* brg = nullptr) {
+  double dlat = (la2 - la1) * DEG_TO_RAD, dlon = (lo2 - lo1) * DEG_TO_RAD;
+  double a = sin(dlat / 2) * sin(dlat / 2) + cos(la1 * DEG_TO_RAD) * cos(la2 * DEG_TO_RAD) * sin(dlon / 2) * sin(dlon / 2);
+  if (brg) {
+    double b = atan2(sin(dlon) * cos(la2 * DEG_TO_RAD), cos(la1 * DEG_TO_RAD) * sin(la2 * DEG_TO_RAD) -
+                     sin(la1 * DEG_TO_RAD) * cos(la2 * DEG_TO_RAD) * cos(dlon)) * RAD_TO_DEG;
+    *brg = b < 0 ? b + 360 : b;
+  }
+  return 6371.0 * 2 * atan2(sqrt(a), sqrt(1 - a));
+}
+static int cmpByDist(const void* a, const void* b) {
+  const MapPt* p = (const MapPt*)a; const MapPt* q = (const MapPt*)b;
+  double dp = distKm(s_ref_lat, s_ref_lon, p->lat / 1e6, p->lon / 1e6), dq = distKm(s_ref_lat, s_ref_lon, q->lat / 1e6, q->lon / 1e6);
+  return dp < dq ? -1 : dp > dq ? 1 : 0;
+}
+
+// Every contact that shares a location (filtered), nearest to me (or to the map centre) first.
+void UITask::buildMapPts() {
+  if (!_mpts) _mpts = (MapPt*)ps_calloc(MAX_CONTACTS, sizeof(MapPt));
+  _mn = 0;
+  if (!_mpts) return;
+  int nc = the_mesh.getNumContacts();
+  ContactInfo c;
+  for (int i = 0; i < nc && _mn < MAX_CONTACTS; i++) {
+    if (!the_mesh.getContactByIdx(i, c) || (!c.gps_lat && !c.gps_lon)) continue;
+    if (_mfilter == 1 && c.type != ADV_TYPE_REPEATER && c.type != ADV_TYPE_ROOM) continue;
+    if (_mfilter == 2 && c.type != ADV_TYPE_CHAT) continue;
+    MapPt& p = _mpts[_mn++];
+    p.lat = c.gps_lat; p.lon = c.gps_lon; p.type = c.type; p.fav = c.isFav();
+    toAscii(p.name, c.name, sizeof(p.name));
+    memcpy(p.pub, c.id.pub_key, 32);
+  }
+  bool me = _sensors->node_lat != 0 || _sensors->node_lon != 0;
+  s_ref_lat = me ? _sensors->node_lat : _map.clat; s_ref_lon = me ? _sensors->node_lon : _map.clon;
+  qsort(_mpts, _mn, sizeof(MapPt), cmpByDist);
+}
+
+void UITask::drawMap() {
+  buildMapPts();
+  bool me = _sensors->node_lat != 0 || _sensors->node_lon != 0;
+  if (!_map.has_center) {                                // first open: on me, else on the nearest contacts
+    if (me) { _map.center(_sensors->node_lat, _sensors->node_lon); _map.z = 13; }
+    else if (_mn) { _map.center(_mpts[0].lat / 1e6, _mpts[0].lon / 1e6); _map.z = 11; }
+    else { _map.center(39.5, -98.35); _map.z = 4; }
+  }
+  int sel = -1;
+  if (_msel) for (int i = 0; i < _mn; i++) if (memcmp(_mpts[i].pub, _msel_pub, 32) == 0) { sel = i; break; }
+  static const char* FILT[] = { "", " repeaters", " people" };
+  char t[40]; snprintf(t, sizeof(t), "Map z%d%s", _map.z, FILT[_mfilter]);
+  header(t);
+  int y0 = HDR_H, h = H - HDR_H - FTR_H;
+  _map.draw(g(), 0, y0, W, h, _mpts, _mn, sel, me, _sensors->node_lat, _sensors->node_lon);
+
+  // info line at the top of the map
+  char l[64] = "";
+  if (sel >= 0) {
+    const MapPt& p = _mpts[sel];
+    if (me) {
+      double brg, km = distKm(_sensors->node_lat, _sensors->node_lon, p.lat / 1e6, p.lon / 1e6, &brg);
+      static const char* dirs[] = { "N", "NE", "E", "SE", "S", "SW", "W", "NW" };
+      snprintf(l, sizeof(l), "%s  %.1f km/%.1f mi %s", p.name, km, km * 0.621371, dirs[((int)((brg + 22.5) / 45)) & 7]);
+    } else snprintf(l, sizeof(l), "%s  (no GPS fix for distance)", p.name);
+  } else if (!_mn) strcpy(l, "No contacts with a location");
+  else if (!_map.sdOk()) strcpy(l, "No SD card: contacts only");
+  else if (!_map.tilesSeen()) strcpy(l, "No map tiles here");
+  if (l[0]) {
+    font(0);
+    int tw = textW(l);
+    g().fillRect(0, y0, tw + 6, 11, WHITE);
+    g().drawFastHLine(0, y0 + 11, tw + 6, BLACK);
+    putText(g(), 3, y0 + 2, l);
+  }
+  footer(sel >= 0 ? "WASD pan +/- zoom N/P next Ent open" : "WASD pan +/- zoom N next C me F filter");
+}
+
+void UITask::keyMap(int k) {
+  if (isBack(k)) { back(); return; }
+  int sx = W / 3, sy = (H - HDR_H - FTR_H) / 3;
+  bool me = _sensors->node_lat != 0 || _sensors->node_lon != 0;
+  switch (k) {
+    case 'w': _map.pan(0, -sy); break;
+    case 's': _map.pan(0, sy); break;
+    case 'a': _map.pan(-sx, 0); break;
+    case 'd': _map.pan(sx, 0); break;
+    case MK_UP: case 'i': case '+': case '=': _map.zoomBy(1); break;
+    case MK_DOWN: case 'o': case '-': _map.zoomBy(-1); break;
+    case MK_TOP: _map.zoomBy(3); break;
+    case MK_BOTTOM: _map.zoomBy(-3); break;
+    case 'c':
+      if (me) { _map.center(_sensors->node_lat, _sensors->node_lon); _msel = false; }
+      else toast("No GPS position yet (GPS page)");
+      break;
+    case 'n': case 'p': {
+      buildMapPts();
+      if (!_mn) { toast("No contacts with a location"); break; }
+      int sel = -1;
+      if (_msel) for (int i = 0; i < _mn; i++) if (memcmp(_mpts[i].pub, _msel_pub, 32) == 0) { sel = i; break; }
+      sel = sel < 0 ? 0 : (sel + (k == 'n' ? 1 : _mn - 1)) % _mn;
+      memcpy(_msel_pub, _mpts[sel].pub, 32); _msel = true;
+      _map.center(_mpts[sel].lat / 1e6, _mpts[sel].lon / 1e6);
+      break;
+    }
+    case 'x': _msel = false; break;
+    case 'f': {
+      _mfilter = (_mfilter + 1) % 3; _msel = false;
+      static const char* F[] = { "Showing everyone", "Showing repeaters & rooms", "Showing people" };
+      toast(F[_mfilter]);
+      break;
+    }
+    case MK_ENTER:
+      if (_msel) { memcpy(_cur_pub, _msel_pub, PUB_KEY_SIZE); go(SCR_CONTACT_MENU); }
+      break;
+    default: return;
+  }
+  _dirty = true;
+}
 
 void UITask::drawGps() {
   header("GPS & location");
