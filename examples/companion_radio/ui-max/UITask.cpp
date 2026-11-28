@@ -1120,6 +1120,22 @@ void UITask::serialCommand(char* line) {
     Serial.println("OK survived");
     return;
   }
+  if (strncmp(line, "!sdls ", 6) == 0) {        // test console: list a folder on the microSD card (read-only)
+    if (!SD.begin(MAX_SD_CS, board.spi, 4000000, "/sd", 5, false)) { Serial.println("OK no SD card"); SD.end(); digitalWrite(MAX_SD_CS, HIGH); return; }
+    File dir = SD.open(line + 6);
+    int n = 0; uint64_t bytes = 0; int files = 0, dirs = 0;
+    if (dir && dir.isDirectory()) {
+      for (File e = dir.openNextFile(); e; e = dir.openNextFile()) {
+        if (e.isDirectory()) dirs++; else { files++; bytes += e.size(); }
+        if (n++ < 30) Serial.printf("  %s%s  %u\n", e.name(), e.isDirectory() ? "/" : "", (unsigned)e.size());
+      }
+      Serial.printf("  (%d folders, %d files, %llu KB in this folder)\n", dirs, files, bytes / 1024);
+    } else Serial.println("  not a folder");
+    if (dir) dir.close();
+    SD.end(); digitalWrite(MAX_SD_CS, HIGH);
+    Serial.println("OK");
+    return;
+  }
   if (strcmp(line, "!sdtest") == 0) {          // test console: detect the microSD card (read-only), list its top folder
     uint32_t t0 = millis();
     bool ok = SD.begin(MAX_SD_CS, board.spi, 4000000, "/sd", 5, false);
