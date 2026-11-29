@@ -896,6 +896,7 @@ void UITask::handleButton() {
   if (s_inject_tap) { s_inject_tap = false; latched = true; delay(2); }   // as if a tap woke us      // catches taps we were too busy/asleep to see
   uint32_t now = millis();
   if ((down || latched) && !_btn_prev) { _btn_down = now; _btn_long_done = false; _btn_prev = true; mxEv(EV_BTN, (down ? 1 : 0) | (latched ? 2 : 0)); }
+  else if (latched && _btn_prev) { _btn_down = now; _btn_long_done = false; mxEv(EV_BTN, 4 | (down ? 1 : 0)); }   // a new press: restart the hold timer (two taps must never add up to the 2.5 s power-off hold)
   if (down && !_btn_long_done && now - _btn_down > 2500) {
     _btn_long_done = true;
     // power off
@@ -1360,7 +1361,8 @@ void UITask::loop() {
 
   // ---- power saving: light sleep between radio/keyboard events ----
   // (no light sleep while the frontlight is on: its PWM clock stops in sleep -> flicker)
-  bool can_sleep = !_usb && !_fake_batt_mv && !isBluetoothEnabled() && !_gps_pow && !_dirty && board.getFrontlight() == 0
+  // never nap while a side-button press is in progress: the release (= unlock) must be seen first
+  bool can_sleep = !_usb && !_fake_batt_mv && !_btn_prev && !isBluetoothEnabled() && !_gps_pow && !_dirty && board.getFrontlight() == 0
                    && !keyboard.keyHeld() && !the_mesh.hasPendingWork() && _pend_kind == 0
                    && (int32_t)(now - _last_input) > 3000 && now - _boot_ms > 15000;
   if (can_sleep) {
