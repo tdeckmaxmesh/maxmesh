@@ -36,6 +36,8 @@ If the device doesn't show up on USB: hold the side rocker **up** (BOOT), tap it
 - **Repeater & room admin**: admin/guest login, live status (battery, uptime, noise, RSSI/SNR, packet
   counters, airtime), advert, clock sync, neighbours, version, radio, custom CLI commands, reboot
 - **Spell check** in the message box (dashed underline, personal dictionary)
+- **Map**: your GPS position and every repeater, room and contact that shares its location, with
+  pan/zoom, distance and direction, and **offline street maps** from the microSD card (see *Maps* below)
 - **Heard nearby**, zero-hop and flood adverts, **GPS** with location sharing
 - **GPS auto time sync**: after a power loss / flat battery the time shows a `?` and the GPS is switched on
   just long enough to set the clock, then off again (GPS page, **T** to turn off)
@@ -63,10 +65,29 @@ The keyboard has no arrow keys, so navigation uses letters, Alt and the touch ke
 | Lights | **Mic** = keyboard backlight, **$** = screen frontlight Off/Low/Med/High |
 | Anywhere | **Alt+H** home, **Alt+L** lock, **Alt+R** clean e-ink refresh |
 | Side rocker | **up**: tap = lock/unlock, hold 3 s = power off; **down** = reset |
+| Map | **W/A/S/D** pan, **heart/plane** or **I/O** zoom (hold = big step), **N/P** next/previous node (nearest first), **Enter** open it, **C** centre on me, **F** filter |
 | Contacts | **Space** cycles filters, **F** find |
 | Channels | **N** new (`#hashtag`, name + key, or `public`), **I** show key, **X** delete |
 
 Destructive actions (delete, clear, reboot, power off) need **Y** — Enter never confirms them.
+
+## Maps
+
+The Map screen (Home > **P**) always shows you and every node that shares its location. For street maps
+underneath, put map tiles on a FAT32 microSD card (any size; 32 GB or less is simplest):
+
+1. Download your region from <https://download.geofabrik.de/> (e.g. `us/washington-latest.osm.pbf`).
+   Please use these extracts - don't bulk-download from the openstreetmap.org tile servers.
+2. `python -m pip install osmium pillow numpy`
+3. `python maxmesh/tools/make_map.py --pbf washington-latest.osm.pbf --center 47.66,-117.42 --radius 40 --detail-radius 15 --out mapout`
+   (more `--pbf` files if your area crosses a border; `--zmax 15` = street level). It writes
+   `mapout/maps/` (a 40 km city area is ~40 MB) and preview images to check.
+4. Copy the `maps` folder to the root of the card with a card reader (fastest), or over the T-Deck's USB
+   cable: `python maxmesh/tools/sd_upload.py mapout/maps /maps --done uploaded.txt` (slow, ~40 min for
+   40 MB, resumable).
+
+Tiles are 1-bit images drawn for e-paper (bold roads, hatched water, street and place names).
+Map data © OpenStreetMap contributors, ODbL.
 
 ## Building from source
 
@@ -87,12 +108,12 @@ PlatformIO environment: `LilyGo_TDeck_Max_standalone_ble`. The version is `MAXME
 | `examples/companion_radio/ui-max/` | the on-device UI, message store, spell checker, word list |
 | `examples/companion_radio/MyMesh.*` | small upstream additions: `ui*` helpers + `onSignedMessageRecv` hook |
 | `boards/t-deck-max.json` | PlatformIO board definition |
-| `maxmesh/tools/` | build/flash/release scripts, `import_json.py` (channels + favourites from a MeshCore app export), `maxctl.py` (serial test console with screenshots), `make_dict.py` |
+| `maxmesh/tools/` | build/flash/release scripts, `import_json.py` (channels + favourites from a MeshCore app export), `maxctl.py` (serial test console with screenshots), `make_dict.py`, `make_map.py` (offline map tiles from OpenStreetMap), `sd_upload.py` (copy files to the microSD over USB) |
 | `maxmesh/dict/` | source word list for the spell checker |
 
 ## Not done yet
 
-4G (SMS/calls), speaker/microphone, IMU, SD card, map view, trace route, telemetry requests, WiFi.
+4G (SMS/calls), speaker/microphone, IMU, SD card backups, trace route, telemetry requests, WiFi.
 Built-in radio presets: USA/Canada and EU/UK Narrow (set others manually).
 
 ## Credits & licences
@@ -104,5 +125,7 @@ Built-in radio presets: USA/Canada and EU/UK Narrow (set others manually).
 - **RadioLib** — Jan Gromeš, MIT. **Adafruit GFX** — BSD.
 - **Spell-check word list** — SCOWL / English Speller Database by Kevin Atkinson
   (<https://wordlist.aspell.net>), permissive licence (full notice in `maxmesh/dict/scowl-50-en_US.txt`).
+- **Map data** © OpenStreetMap contributors, Open Database Licence (ODbL),
+  <https://www.openstreetmap.org/copyright>; extracts by Geofabrik. Tiles rendered by `make_map.py`.
 - **LilyGo T-Deck-MAX** examples and **Meck** (MIT, pelgraine/Meck) were used as hardware references
   (pin map, keyboard scan codes, touch-controller protocol).
