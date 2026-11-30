@@ -960,6 +960,7 @@ int UITask::nextKey() {
   int k = keyboard.read();
   if (k != MK_NONE) return k;
   static bool& tp = s_touch_paused;
+  if (board.touch_woke) { board.touch_woke = false; _max_touch_irq = true; }   // a touch key woke us: read it
   int t = tp ? -1 : touch.poll();
   if (t >= 0) {
     if (keyboard.log_raw) Serial.printf("TOUCHKEY id=%d\n", t);
@@ -1159,6 +1160,25 @@ void UITask::serialCommand(char* line) {
       Serial.printf("  %s%s  %u\n", e.name(), e.isDirectory() ? "/" : "", (unsigned)e.size());
     if (root) root.close();
     Serial.println("OK");
+    return;
+  }
+  if (strcmp(line, "!touchtest") == 0) {         // test console: wait for a touch-key tap and measure the INT line
+    s_touch_paused = true;
+    Serial.println("ARMED - tap heart or plane");
+    uint32_t t0 = millis();
+    while (digitalRead(MAX_TOUCH_INT) == HIGH && millis() - t0 < 120000) { esp_task_wdt_reset(); delay(1); }
+    if (digitalRead(MAX_TOUCH_INT) == HIGH) { s_touch_paused = false; Serial.println("OK no touch in 2 min"); return; }
+    uint32_t tl = millis();
+    while (digitalRead(MAX_TOUCH_INT) == LOW && millis() - tl < 3000) delay(1);
+    uint32_t low_ms = millis() - tl;
+    bool still_low = digitalRead(MAX_TOUCH_INT) == LOW;
+    int k = touch.poll();                      // read + acknowledge the report
+    uint32_t ta = millis();
+    while (digitalRead(MAX_TOUCH_INT) == LOW && millis() - ta < 500) delay(1);
+    Serial.printf("OK INT went low, stayed low %u ms%s without reading; key=%d; high again %u ms after read+ack\n",
+                  (unsigned)low_ms, still_low ? " (still low = held until read)" : " (released by itself = pulse)", k,
+                  (unsigned)(millis() - ta));
+    s_touch_paused = false;
     return;
   }
   if (strncmp(line, "!touchpause ", 12) == 0) {   // test console: stop reading the touch keys (to watch INT)

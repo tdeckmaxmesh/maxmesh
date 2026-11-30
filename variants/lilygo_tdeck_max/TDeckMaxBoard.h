@@ -62,6 +62,7 @@ public:
   SPIClass spi { FSPI };   // ONE bus object shared by LoRa, e-paper and SD
   // touch keys (heart/plane) may wake the device from a nap - the UI turns this off on the lock screen
   bool touch_wake = true;
+  volatile bool touch_woke = false;   // set when a touch key woke us: the UI then reads the touch controller
 
   void begin();
 

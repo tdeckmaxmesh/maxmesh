@@ -308,6 +308,7 @@ void TDeckMaxBoard::lightSleepUntilEvent(uint32_t max_ms) {
   gpio_set_intr_type((gpio_num_t)P_LORA_DIO_1, GPIO_INTR_POSEDGE);    // RadioLib's rising-edge ISR
   portEXIT_CRITICAL(&mux);
   if (woke_by_pin && !(wake_info & 0xE00)) wake_info |= 0x100;   // unexplained pin wake = the side button
+  if (tw && (wake_info & 0x800)) touch_woke = true;   // the report stays readable after the ~0.5 s INT pulse
   if (mxEv) mxEv(2 /*EV_WAKE*/, wake_info);
 }
 
