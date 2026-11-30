@@ -253,7 +253,26 @@ void UITask::gpsPowerSync() {
   if (want != _gps_pow) {
     board.setGpsPower(want);
     _gps_pow = want;
+    _dirty = true;                       // show / hide the satellite icon
   }
+}
+
+// Small satellite (13x7): two solar panels and a body. Shown while the GPS is powered.
+#define SAT_W 13
+#define SAT_H 7
+static const char* const SAT_ICON[SAT_H] = {   // solar panels with cells, body, struts
+  "###.......###",
+  "#.#...#...#.#",
+  "###..###..###",
+  "#.#########.#",
+  "###..###..###",
+  "#.#...#...#.#",
+  "###.......###",
+};
+static void drawSat(Adafruit_GFX& gx, int x, int y, uint16_t color) {
+  for (int r = 0; r < SAT_H; r++)
+    for (int c = 0; c < SAT_W; c++)
+      if (SAT_ICON[r][c] == '#') gx.drawPixel(x + c, y + r, color);
 }
 
 // ---- GPS auto time sync ----
@@ -1521,9 +1540,16 @@ void UITask::header(const char* title) {
   char bat[10];
   if (_batt_pct >= 0) sprintf(bat, "%s%d%%%s", (!_usb && _batt_mv && _batt_mv < LOW_BATT_WARN_MV) ? "LOW " : "", _batt_pct, _usb ? "+" : "");   // "+" = charging
   else strcpy(bat, _usb ? "USB" : "?");
-  snprintf(right, sizeof(right), "%s%s%s %s", un, bt, tm, bat);
-  int rw = textW(right);
-  putText(g(), W - rw - 3, 5, right);
+  bool sat = _gps_pow;
+  int bw = textW(bat);
+  int bx = W - bw - 3;                                   // battery text, right-aligned
+  int sx = bx - (sat ? SAT_W + 4 : 0);                   // satellite just left of it
+  snprintf(right, sizeof(right), "%s%s%s ", un, bt, tm);
+  int lw = textW(right);
+  putText(g(), sx - lw, 5, right);
+  putText(g(), bx, 5, bat);
+  if (sat) drawSat(g(), sx, (HDR_H - SAT_H) / 2, WHITE);
+  int rw = W - (sx - lw) - 3;                            // everything on the right, for the title width
   // title (truncate to fit)
   char t[40]; toAscii(t, title, sizeof(t));
   int maxw = W - rw - 12;
@@ -2757,7 +2783,10 @@ void UITask::drawLock() {
   char b[64];
   snprintf(b, sizeof(b), "%s  %s%s", _usb ? "Charging" : "", _batt_pct >= 0 ? "" : "", "");
   if (_batt_pct >= 0) snprintf(b, sizeof(b), "Battery %d%%%s   BT %s", _batt_pct, _usb ? " (USB)" : "", isBluetoothEnabled() ? (hasConnection() ? "connected" : "on") : "off");
-  putText(g(), (W - textW(b)) / 2, H - 34, b);
+  int bw = textW(b) + (_gps_pow ? SAT_W + 5 : 0);
+  int bx = (W - bw) / 2;
+  if (_gps_pow) { drawSat(g(), bx, H - 34 + 1, BLACK); bx += SAT_W + 5; }
+  putText(g(), bx, H - 34, b);
   putText(g(), (W - textW("Press the side button to unlock")) / 2, H - 18, "Press the side button to unlock");
 }
 
