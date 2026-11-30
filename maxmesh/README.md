@@ -38,7 +38,8 @@ If the device doesn't show up on USB: hold the side rocker **up** (BOOT), tap it
 - **Spell check** in the message box (dashed underline, personal dictionary)
 - **Map**: your GPS position and every repeater, room and contact that shares its location, with
   pan/zoom, distance and direction, and **offline street maps** from the microSD card (see *Maps* below)
-- **Heard nearby**, zero-hop and flood adverts, **GPS** with location sharing
+- **Heard nearby**, zero-hop and flood adverts, **GPS** with location sharing (satellite icon in the top bar
+  and on the lock screen while the GPS is on)
 - **GPS auto time sync**: after a power loss / flat battery the time shows a `?` and the GPS is switched on
   just long enough to set the clock, then off again (GPS page, **T** to turn off)
 - **Settings**: name, radio presets or custom freq/BW/SF/CR, TX power, antenna, Bluetooth + fixed PIN,
@@ -58,7 +59,7 @@ The keyboard has no arrow keys, so navigation uses letters, Alt and the touch ke
 | Where | Keys |
 |---|---|
 | Lists / menus | **W/S** up/down, **A/D** page, **Enter** open, **Q** or **Backspace** back, shown letters = shortcuts |
-| Touch keys | **heart** = up, **plane** = down; **hold** = jump to oldest / newest (first / last item) |
+| Touch keys | **heart** = up, **plane** = down; **hold** = jump to oldest / newest (first / last item). They don't wake or unlock the lock screen |
 | Typing | **Enter** send/OK, **Backspace** delete, **Alt+Q** cancel / back |
 | Chat | **Alt+W/S** scroll, **Enter on empty box** = newest, **Alt+T / Alt+E** oldest / newest, **Alt+M** contact menu, **Alt+K** add word to dictionary |
 | Symbols | **Sym** = one symbol (hold or double-tap = lock), **Shift** = capital (double-tap = caps lock) |
