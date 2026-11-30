@@ -244,11 +244,23 @@ bool TDeckMaxBoard::isUsbPowered() {
   return getBattCurrentMA() > 0;
 }
 
+// The touch keys' controller (CST3530) pulls MAX_TOUCH_INT low when it has a report and keeps it low until
+// the report is read and acknowledged. If it ever stays low on its own (stuck), stop using it as a wake-up
+// source after a few seconds, so it can't keep the device from sleeping.
+static uint32_t s_touch_low_since = 0;
+static bool touchPending() {
+  if (gpio_get_level((gpio_num_t)MAX_TOUCH_INT) != 0) { s_touch_low_since = 0; return false; }
+  if (!s_touch_low_since) s_touch_low_since = millis() | 1;
+  return millis() - s_touch_low_since < 3000;      // low for longer = stuck, ignore
+}
+
 void TDeckMaxBoard::lightSleepUntilEvent(uint32_t max_ms) {
   // Don't sleep if something is already pending
   if (digitalRead(P_LORA_DIO_1) == HIGH) return;
   if (digitalRead(MAX_KB_INT) == LOW) return;
   if (digitalRead(MAX_BOOT_BTN) == LOW) return;
+  if (touch_wake && touchPending()) return;
+  bool tw = touch_wake && s_touch_low_since == 0;  // allowed (not locked) and line idle: usable as a wake-up source
 
   if (mxEv) mxEv(1 /*EV_SLEEP*/, max_ms);
   Serial.flush();
@@ -263,34 +275,39 @@ void TDeckMaxBoard::lightSleepUntilEvent(uint32_t max_ms) {
   static portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
   portENTER_CRITICAL(&mux);
   if (gpio_get_level((gpio_num_t)P_LORA_DIO_1) == HIGH || gpio_get_level((gpio_num_t)MAX_KB_INT) == LOW ||
-      gpio_get_level((gpio_num_t)MAX_BOOT_BTN) == LOW) {
+      gpio_get_level((gpio_num_t)MAX_BOOT_BTN) == LOW || (tw && gpio_get_level((gpio_num_t)MAX_TOUCH_INT) == LOW)) {
     portEXIT_CRITICAL(&mux);     // something arrived while we were preparing
     return;
   }
   gpio_wakeup_enable((gpio_num_t)P_LORA_DIO_1, GPIO_INTR_HIGH_LEVEL);
   gpio_wakeup_enable((gpio_num_t)MAX_KB_INT, GPIO_INTR_LOW_LEVEL);
   gpio_wakeup_enable((gpio_num_t)MAX_BOOT_BTN, GPIO_INTR_LOW_LEVEL);
+  if (tw) gpio_wakeup_enable((gpio_num_t)MAX_TOUCH_INT, GPIO_INTR_LOW_LEVEL);   // heart / plane keys
   esp_sleep_enable_gpio_wakeup();
 
   esp_light_sleep_start();
   bool woke_by_pin = esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_GPIO;
+  bool touch_low = gpio_get_level((gpio_num_t)MAX_TOUCH_INT) == 0;
   uint32_t wake_info = (uint32_t)esp_sleep_get_wakeup_cause() | (gpio_get_level((gpio_num_t)MAX_BOOT_BTN) == 0 ? 0x100 : 0) |
-                       (gpio_get_level((gpio_num_t)MAX_KB_INT) == 0 ? 0x200 : 0) | (gpio_get_level((gpio_num_t)P_LORA_DIO_1) ? 0x400 : 0);
+                       (gpio_get_level((gpio_num_t)MAX_KB_INT) == 0 ? 0x200 : 0) | (gpio_get_level((gpio_num_t)P_LORA_DIO_1) ? 0x400 : 0) |
+                       (touch_low ? 0x800 : 0);
 
   gpio_wakeup_disable((gpio_num_t)P_LORA_DIO_1);
   gpio_wakeup_disable((gpio_num_t)MAX_KB_INT);
   gpio_wakeup_disable((gpio_num_t)MAX_BOOT_BTN);
+  if (tw) gpio_wakeup_disable((gpio_num_t)MAX_TOUCH_INT);
   gpio_set_intr_type((gpio_num_t)MAX_KB_INT, GPIO_INTR_DISABLE);      // polled, no ISR
   gpio_set_intr_type((gpio_num_t)MAX_BOOT_BTN, GPIO_INTR_NEGEDGE);    // back to the press latch
+  gpio_set_intr_type((gpio_num_t)MAX_TOUCH_INT, GPIO_INTR_NEGEDGE);   // back to the touch driver's ISR
   // The press that woke us. A quick tap can already be released by now (and its edge happened while the
-  // edge interrupt was off), so also count a pin wake-up that the radio and keyboard don't explain: their
-  // lines stay asserted until serviced, the button's doesn't.
+  // edge interrupt was off), so also count a pin wake-up that nothing else explains: the radio, keyboard
+  // and touch lines all stay asserted until serviced, the button's doesn't.
   if (gpio_get_level((gpio_num_t)MAX_BOOT_BTN) == 0 ||
-      (woke_by_pin && gpio_get_level((gpio_num_t)P_LORA_DIO_1) == 0 && gpio_get_level((gpio_num_t)MAX_KB_INT) == 1))
+      (woke_by_pin && gpio_get_level((gpio_num_t)P_LORA_DIO_1) == 0 && gpio_get_level((gpio_num_t)MAX_KB_INT) == 1 && !touch_low))
     s_btn_pressed = true;
   gpio_set_intr_type((gpio_num_t)P_LORA_DIO_1, GPIO_INTR_POSEDGE);    // RadioLib's rising-edge ISR
   portEXIT_CRITICAL(&mux);
-  if (woke_by_pin && !(wake_info & 0x600)) wake_info |= 0x100;   // unexplained pin wake = the side button
+  if (woke_by_pin && !(wake_info & 0xE00)) wake_info |= 0x100;   // unexplained pin wake = the side button
   if (mxEv) mxEv(2 /*EV_WAKE*/, wake_info);
 }
 

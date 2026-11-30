@@ -954,10 +954,13 @@ static void pinWatchPoll() {
 // capacitive keys under the screen (ids 0..2) -> navigation
 static const int TOUCH_KEY_MAP[3] = { MK_UP, MK_BACK, MK_DOWN };
 
+static bool s_touch_paused = false;   // test console: !touchpause
+
 int UITask::nextKey() {
   int k = keyboard.read();
   if (k != MK_NONE) return k;
-  int t = touch.poll();
+  static bool& tp = s_touch_paused;
+  int t = tp ? -1 : touch.poll();
   if (t >= 0) {
     if (keyboard.log_raw) Serial.printf("TOUCHKEY id=%d\n", t);
     if (t < 3) return TOUCH_KEY_MAP[t];
@@ -1156,6 +1159,11 @@ void UITask::serialCommand(char* line) {
       Serial.printf("  %s%s  %u\n", e.name(), e.isDirectory() ? "/" : "", (unsigned)e.size());
     if (root) root.close();
     Serial.println("OK");
+    return;
+  }
+  if (strncmp(line, "!touchpause ", 12) == 0) {   // test console: stop reading the touch keys (to watch INT)
+    s_touch_paused = line[12] == '1';
+    Serial.printf("OK touch paused=%d int=%d\n", s_touch_paused, digitalRead(MAX_TOUCH_INT));
     return;
   }
   if (strcmp(line, "!bootlog") == 0) {          // test console: start list + last run report + this run
@@ -1379,6 +1387,7 @@ void UITask::loop() {
     uint32_t ms = (60 - secs) * 1000;            // wake for the next clock minute
     if (_toast[0]) ms = 500;
     bcMark(BC_SLEEP);
+    board.touch_wake = _scr != SCR_LOCK;      // on the lock screen only the side button wakes it
     board.lightSleepUntilEvent(min(ms, (uint32_t)30000));
     bcMark(BC_IDLE);
   }

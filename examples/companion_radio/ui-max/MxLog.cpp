@@ -60,8 +60,8 @@ static void dumpRing(Print& out, const MxRing& r) {
   for (uint32_t i = r.head - n; i != r.head; i++) {
     const MxEv& e = r.ev[i % EV_N];
     out.printf("  %8.3fs %-12s %lu", e.ms / 1000.0, evName(e.type), (unsigned long)e.a);
-    if (e.type == EV_WAKE) out.printf("  (cause %lu%s%s%s)", (unsigned long)(e.a & 0xFF), (e.a & 0x100) ? " BOOT" : "",
-                                     (e.a & 0x200) ? " KB" : "", (e.a & 0x400) ? " LORA" : "");
+    if (e.type == EV_WAKE) out.printf("  (cause %lu%s%s%s%s)", (unsigned long)(e.a & 0xFF), (e.a & 0x100) ? " BOOT" : "",
+                                     (e.a & 0x200) ? " KB" : "", (e.a & 0x400) ? " LORA" : "", (e.a & 0x800) ? " TOUCH" : "");
     out.print("\n");
   }
 }
