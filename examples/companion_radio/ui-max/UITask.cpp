@@ -13,6 +13,8 @@
 #include <SD.h>
 #include "MxSD.h"
 #include <esp_task_wdt.h>
+#include <esp_private/esp_clk.h>
+#include <soc/rtc.h>
 #ifdef ESP32_USE_LITTLEFS
 #include <LittleFS.h>
 #include "MxStorage.h"
@@ -168,6 +170,7 @@ void UITask::begin(DisplayDriver* display, SensorManager* sensors, NodePrefs* no
   loadCfg();
   _store.begin(MXFS);
   mxLogBegin(MXFS, bc_reason);
+  board.setStableSleepClock(true);   // keeps better time while napping (the default RC ran ~2.7% slow)
   // a hung main loop used to freeze the device until the reset button (no record). Now the task watchdog
   // restarts it after 60 s and the log above shows where it was.
   esp_task_wdt_init(60, true);
@@ -1020,6 +1023,7 @@ void UITask::printStatus() {
   { int mf = 0, mb = 0; int mr = mxStorageMigration(&mf, &mb);
     Serial.printf(" storage: LittleFS migration=%d files=%d bytes=%d\n", mr, mf, mb); }
 #endif
+  Serial.printf(" sleepclk: %s\n", board.stableSleepClock() ? "RC_FAST/256 (stable)" : "RC 136k (default)");
   Serial.printf(" tsync: suspect=%d active=%d failed=%d off=%d next_in=%ds\n", _clock_suspect, _tsync_active, _tsync_failed, _cfg.gps_no_tsync,
                 (int)((int32_t)(_tsync_next - millis()) / 1000));
   Serial.printf(" stack: loop task min free %u of %u bytes\n",
@@ -1179,6 +1183,19 @@ void UITask::serialCommand(char* line) {
       Serial.printf("  %s%s  %u\n", e.name(), e.isDirectory() ? "/" : "", (unsigned)e.size());
     if (root) root.close();
     Serial.println("OK");
+    return;
+  }
+  if (strncmp(line, "!sleepclk ", 10) == 0) {    // test console: choose the sleep clock (0 = RC 136k, 1 = RC_FAST/256)
+    bool ok = board.setStableSleepClock(line[10] == '1');
+    Serial.printf("OK stable sleep clock=%d\n", ok);
+    return;
+  }
+  if (strcmp(line, "!rtccal") == 0) {           // test console: sleep-clock calibration (stored vs measured now)
+    uint32_t stored = esp_clk_slowclk_cal_get();
+    uint32_t fresh = rtc_clk_cal(RTC_CAL_RTC_MUX, 1024);
+    double ps = stored / 524288.0, pf = fresh / 524288.0;   // Q13.19 microseconds per slow-clock tick
+    Serial.printf("OK slow clock: stored %.4f us/tick (%.1f Hz), now %.4f us/tick (%.1f Hz), error %+.2f%%\n",
+                  ps, 1e6 / ps, pf, 1e6 / pf, (ps - pf) / pf * 100.0);
     return;
   }
   if (strcmp(line, "!touchtest") == 0) {         // test console: wait for a touch-key tap and measure the INT line

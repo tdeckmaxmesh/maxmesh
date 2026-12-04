@@ -62,6 +62,10 @@ public:
   SPIClass spi { FSPI };   // ONE bus object shared by LoRa, e-paper and SD
   // touch keys (heart/plane) may wake the device from a nap - the UI turns this off on the lock screen
   bool touch_wake = true;
+  // Clock that keeps time while napping: false = internal 136 kHz RC (default), true = RC_FAST/256 (~68 kHz).
+  bool setStableSleepClock(bool on);
+  bool stableSleepClock() const { return _stable_clk; }
+  bool _stable_clk = false;
   volatile bool touch_woke = false;   // set when a touch key woke us: the UI then reads the touch controller
 
   void begin();

@@ -3,6 +3,8 @@
 #include <esp_sleep.h>
 #include <driver/gpio.h>
 #include <driver/rtc_io.h>
+#include <soc/rtc.h>
+#include <esp_private/esp_clk.h>
 
 // XL9555 registers (same map as TCA9555/PCA9555)
 #define XL_REG_OUT0 0x02
@@ -310,6 +312,22 @@ void TDeckMaxBoard::lightSleepUntilEvent(uint32_t max_ms) {
   if (woke_by_pin && !(wake_info & 0xE00)) wake_info |= 0x100;   // unexplained pin wake = the side button
   if (tw && (wake_info & 0x800)) touch_woke = true;   // the report stays readable after the ~0.5 s INT pulse
   if (mxEv) mxEv(2 /*EV_WAKE*/, wake_info);
+}
+
+// The default sleep clock (internal ~136 kHz RC) runs measurably slow at the lower voltage used during light
+// sleep: the user's clock lost ~2.7% (half an hour a day). RC_FAST/256 is documented as more stable, for
+// ~5 uA more. Switching updates the calibration; IDF keeps the system time continuous across the change.
+bool TDeckMaxBoard::setStableSleepClock(bool on) {
+  if (on) {
+    rtc_clk_8m_enable(true, true);                     // RC_FAST + its /256 divider
+    rtc_clk_slow_freq_set(RTC_SLOW_FREQ_8MD256);
+    esp_clk_slowclk_cal_set(rtc_clk_cal(RTC_CAL_RTC_MUX, 2048));
+  } else {
+    rtc_clk_slow_freq_set(RTC_SLOW_FREQ_RTC);
+    esp_clk_slowclk_cal_set(rtc_clk_cal(RTC_CAL_RTC_MUX, 1024));
+  }
+  _stable_clk = on && rtc_clk_slow_freq_get() == RTC_SLOW_FREQ_8MD256;
+  return _stable_clk;
 }
 
 void TDeckMaxBoard::powerOff() {
