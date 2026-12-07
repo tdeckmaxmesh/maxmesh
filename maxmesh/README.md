@@ -44,6 +44,10 @@ If the device doesn't show up on USB: hold the side rocker **up** (BOOT), tap it
   just long enough to set the clock, then off again (GPS page, **T** to turn off)
 - **Settings**: name, radio presets or custom freq/BW/SF/CR, TX power, antenna, Bluetooth + fixed PIN,
   vibration, frontlight, keyboard light, auto-lock, timezone, clock, e-ink refresh
+- **Message history of 2,000 messages** (saved in small blocks, so saving stays quick); the unread count
+  stays accurate even when a busy channel pushes old messages out
+- **Accurate clock on battery**: a more stable sleep clock plus a self-learning correction for the time lost
+  while the T-Deck naps
 - **Lock screen** with unread summary; messages, contacts and channels saved with crash-safe writes
   (a power cut mid-save keeps the previous copy)
 - **Fast storage (LittleFS)**: saving ~400 contacts takes ~1.5 s instead of ~11 s, so keys no longer
