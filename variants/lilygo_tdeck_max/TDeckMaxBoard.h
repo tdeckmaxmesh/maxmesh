@@ -66,6 +66,7 @@ public:
   bool setStableSleepClock(bool on);
   bool stableSleepClock() const { return _stable_clk; }
   bool _stable_clk = false;
+  int64_t last_sleep_us = 0;      // length of the last light sleep (as measured by the sleep clock)
   volatile bool touch_woke = false;   // set when a touch key woke us: the UI then reads the touch controller
 
   void begin();

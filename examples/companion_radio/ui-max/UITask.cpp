@@ -278,6 +278,48 @@ static void drawSat(Adafruit_GFX& gx, int x, int y, uint16_t color) {
       if (SAT_ICON[r][c] == '#') gx.drawPixel(x + c, y + r, color);
 }
 
+// ---- sleep-clock correction ----
+// Even the stable sleep clock runs a little slow at the light-sleep voltage (measured -0.37% on the first
+// unit: ~5 min a day). After every nap add that fraction back, in whole seconds. When the clock is set from an
+// accurate source (GPS, phone app, PC) after at least 4 h of naps, the error tells how far off the correction
+// was: learn it (stored in the settings). The learning baseline survives software restarts (RTC memory).
+#define DEFAULT_SLEEP_PPM 3700
+#define LEARN_MIN_SLEEP_S (4 * 3600)
+#define LC_MAGIC 0x6C636C6Bu
+RTC_NOINIT_ATTR static uint32_t lc_magic, lc_valid;
+RTC_NOINIT_ATTR static double lc_sleep_s;
+static int64_t s_corr_us = 0;
+
+int32_t UITask::sleepPpm() {
+  if (!_cfg.ppm_learned) return DEFAULT_SLEEP_PPM;
+  int32_t p; memcpy(&p, _cfg.sleep_ppm, 4); return p;
+}
+
+void UITask::clockSetBy(int32_t delta_s, bool precise) {
+  if (lc_magic != LC_MAGIC) { lc_magic = LC_MAGIC; lc_valid = 0; lc_sleep_s = 0; }
+  if (precise && lc_valid && lc_sleep_s >= LEARN_MIN_SLEEP_S && delta_s > -7200 && delta_s < 7200) {
+    int32_t old = sleepPpm();
+    double add = delta_s / lc_sleep_s * 1e6;            // +: we were behind -> correct more
+    int32_t ppm = _cfg.ppm_learned ? (int32_t)((old + (old + add)) / 2) : (int32_t)(old + add);
+    if (ppm < -50000) ppm = -50000;
+    if (ppm > 50000) ppm = 50000;
+    memcpy(_cfg.sleep_ppm, &ppm, 4); _cfg.ppm_learned = 1; saveCfg();
+    Serial.printf("clock: %+ld s after %.1f h of naps -> sleep correction %ld -> %ld ppm\n", (long)delta_s, lc_sleep_s / 3600, (long)old, (long)ppm);
+  }
+  lc_valid = precise ? 1 : 0;                           // a minute-accurate manual set is no baseline
+  lc_sleep_s = 0;
+  s_corr_us = 0;
+}
+
+static void sleepCorrection(int64_t slept_us, int32_t ppm, uint32_t& ref_rtc) {
+  if (lc_magic != LC_MAGIC) { lc_magic = LC_MAGIC; lc_valid = 0; lc_sleep_s = 0; }
+  if (slept_us <= 0) return;
+  lc_sleep_s += slept_us / 1e6;
+  s_corr_us += slept_us * (int64_t)ppm / 1000000;
+  while (s_corr_us >= 1000000) { rtc_clock.setCurrentTime(rtc_clock.getCurrentTime() + 1); ref_rtc++; s_corr_us -= 1000000; }
+  while (s_corr_us <= -1000000) { s_corr_us += 1000000; }   // never move the clock back
+}
+
 // ---- GPS auto time sync ----
 #define TSYNC_TRY_MS    (10UL * 60 * 1000)   // give GPS this long to get a fix (cold start by a window can be slow)
 #define TSYNC_RETRY_MS  (30UL * 60 * 1000)   // then wait this long before trying again
@@ -315,6 +357,7 @@ void UITask::timeSyncLoop() {
   int32_t drift = (int32_t)(rtc_clock.getCurrentTime() - (_tsync_ref_rtc + (now - _tsync_ref_ms) / 1000));
   if (drift > 90 || drift < -90) {
     if (_clock_suspect && clockValid()) { _clock_suspect = false; Serial.println("tsync: clock was set"); }
+    clockSetBy(drift, true);
     timeSyncRef();
     _time_saved_at = 0;                  // save the corrected time soon
     _dirty = true;
@@ -332,7 +375,9 @@ void UITask::timeSyncLoop() {
     if (!_tsync_valid_since) _tsync_valid_since = now ? now : 1;
     long t = lp->getTimestamp();
     if (now - _tsync_valid_since >= TSYNC_STEADY_MS && t > 1767225600L) {
+      int32_t gdelta = (int32_t)((uint32_t)t - rtc_clock.getCurrentTime());
       rtc_clock.setCurrentTime((uint32_t)t);
+      clockSetBy(gdelta, true);
       timeSyncRef();
       _clock_suspect = false;
       _time_saved_at = 0;
@@ -678,7 +723,7 @@ void UITask::retryLoop() {
     if (!(m->flags & MF_OUT) || m->status != MS_SENDING) continue;
     if ((int32_t)(now - m->retry_at) < 0) continue;
     ContactInfo* c = the_mesh.lookupContactByPubKey(m->conv.id, 6);
-    if (!c || m->attempts >= 3) { m->status = MS_FAILED; _store.markDirty(); _dirty = true; continue; }
+    if (!c || m->attempts >= 3) { m->status = MS_FAILED; _store.markDirty(m); _dirty = true; continue; }
     m->attempts++;
     if (m->attempts == 3) the_mesh.resetPathTo(*c);   // last try: flood
     uint32_t ack = 0, est = 0;
@@ -842,7 +887,7 @@ void UITask::onACKRecv(uint32_t ack_crc) {
   StoredMsg* m = _store.findByAck(ack_crc);
   if (m && m->status != MS_DELIVERED) {
     m->status = MS_DELIVERED;
-    _store.markDirty();
+    _store.markDirty(m);
     _dirty = true;
   }
 }
@@ -1023,6 +1068,7 @@ void UITask::printStatus() {
   { int mf = 0, mb = 0; int mr = mxStorageMigration(&mf, &mb);
     Serial.printf(" storage: LittleFS migration=%d files=%d bytes=%d\n", mr, mf, mb); }
 #endif
+  Serial.printf(" clockcorr: %ld ppm (%s), learning %.1f h of naps%s\n", (long)sleepPpm(), _cfg.ppm_learned ? "learned" : "default", lc_magic == LC_MAGIC ? lc_sleep_s / 3600 : 0.0, (lc_magic == LC_MAGIC && lc_valid) ? "" : " (no baseline yet)");
   Serial.printf(" sleepclk: %s\n", board.stableSleepClock() ? "RC_FAST/256 (stable)" : "RC 136k (default)");
   Serial.printf(" tsync: suspect=%d active=%d failed=%d off=%d next_in=%ds\n", _clock_suspect, _tsync_active, _tsync_failed, _cfg.gps_no_tsync,
                 (int)((int32_t)(_tsync_next - millis()) / 1000));
@@ -1303,7 +1349,7 @@ void UITask::serialCommand(char* line) {
   }
   if (strncmp(line, "!settime ", 9) == 0) {      // !settime <unix epoch, UTC>  (e.g. from a PC)
     uint32_t t = strtoul(line + 9, nullptr, 10);
-    if (t > 1700000000UL) { rtc_clock.setCurrentTime(t); _dirty = true; Serial.printf("OK clock=%u\n", (unsigned)rtc_clock.getCurrentTime()); }
+    if (t > 1700000000UL) { int32_t d = (int32_t)(t - rtc_clock.getCurrentTime()); rtc_clock.setCurrentTime(t); clockSetBy(d, true); timeSyncRef(); _dirty = true; Serial.printf("OK clock=%u\n", (unsigned)rtc_clock.getCurrentTime()); }
     else Serial.println("ERR time");
     return;
   }
@@ -1445,6 +1491,7 @@ void UITask::loop() {
     bcMark(BC_SLEEP);
     board.touch_wake = _scr != SCR_LOCK;      // on the lock screen only the side button wakes it
     board.lightSleepUntilEvent(min(ms, (uint32_t)30000));
+    sleepCorrection(board.last_sleep_us, sleepPpm(), _tsync_ref_rtc);
     bcMark(BC_IDLE);
   }
 }
@@ -1715,7 +1762,7 @@ void UITask::keyHome(int k) {
   if (k == MK_ENTER || k == ' ') pick = sel;
   else if (k >= 'a' && k <= 'z') for (int i = 0; i < NUM_HOME; i++) if (HOME_ITEMS[i].key == k) { pick = i; sel = i; }
   switch (pick) {
-    case 0: go(SCR_CONVS); break;
+    case 0: _store.clearLostUnread(); go(SCR_CONVS); break;
     case 1: go(SCR_CHANNELS); break;
     case 2: _ct_filter = 0; _find[0] = 0; buildContactList(); go(SCR_CONTACTS); break;
     case 3: _ct_filter = 2; _find[0] = 0; buildContactList(); go(SCR_CONTACTS); break;
@@ -2917,6 +2964,7 @@ void UITask::modalDone(bool ok) {
         int64_t days = daysFromCivil(Y, M, D);
         uint32_t epoch = (uint32_t)(days * 86400 + h * 3600 + m * 60 - (int32_t)_prefs->tz_offset * 3600);
         rtc_clock.setCurrentTime(epoch);
+        clockSetBy(0, false); timeSyncRef();
         toast("Clock set");
       } else toast("Format: 2026-11-24 18:30");
       break;

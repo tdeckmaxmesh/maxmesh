@@ -1,7 +1,9 @@
 #pragma once
 
 // On-device message history for the T-Deck MAX UI.
-// A ring buffer in PSRAM, persisted lazily to SPIFFS.
+// A ring buffer of MSG_STORE_SIZE messages in PSRAM, persisted in segments of MSG_SEG messages
+// (/mx_m/s00 .. /mx_m/s39 + /mx_m/meta): a change only rewrites the segment it is in (~11 KB),
+// so a big history doesn't make saves slow. Every file is written to a temp copy and swapped in.
 
 #include <Arduino.h>
 #include <FS.h>
@@ -9,8 +11,10 @@
 #define MSG_TEXT_MAX   168
 #define MSG_AUTHOR_MAX 24
 #ifndef MSG_STORE_SIZE
-  #define MSG_STORE_SIZE 400
+  #define MSG_STORE_SIZE 2000
 #endif
+#define MSG_SEG        50
+#define MSG_NSEG       (MSG_STORE_SIZE / MSG_SEG)
 
 enum ConvKind : uint8_t { CONV_DM = 0, CONV_CHANNEL = 1 };
 
@@ -51,22 +55,31 @@ struct StoredMsg {
 class MsgStore {
   StoredMsg* _msgs = nullptr;
   int _count = 0;         // number of valid entries
-  int _head = 0;          // index of oldest
-  bool _dirty = false;
+  int _head = 0;          // physical index of the oldest
+  uint64_t _seg_dirty = 0;     // one bit per segment
+  bool _meta_dirty = false;
   uint32_t _dirty_since = 0;
+  uint32_t _lost_unread = 0;   // unread messages pushed out of the history (still counted as new)
   fs::FS* _fs = nullptr;
+
+  void touchSlot(int phys);
+  bool loadSegments();
+  bool loadLegacy();
 
 public:
   bool begin(fs::FS& fs);
   int count() const { return _count; }
+  int capacity() const { return MSG_STORE_SIZE; }
   // i = 0 is oldest, count()-1 is newest
   StoredMsg* at(int i) { return (i < 0 || i >= _count) ? nullptr : &_msgs[(_head + i) % MSG_STORE_SIZE]; }
   StoredMsg* add();       // returns zeroed slot (evicts oldest when full)
-  void markDirty() { if (!_dirty) _dirty_since = millis(); _dirty = true; }
+  void markDirty(StoredMsg* m);   // this message changed
   void markRead(const ConvKey& k);
   int  unreadFor(const ConvKey& k);
-  int  totalUnread();
+  int  totalUnread();          // includes unread messages that were pushed out
+  void clearLostUnread() { if (_lost_unread) { _lost_unread = 0; _meta_dirty = true; markAll(false); } }
   void eraseConv(const ConvKey& k);
   StoredMsg* findByAck(uint32_t ack);
   void saveIfNeeded(bool force = false);
+  void markAll(bool segments);
 };

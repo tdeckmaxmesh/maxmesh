@@ -37,7 +37,9 @@ struct UISettings {
   uint8_t welcomed;
   uint8_t spell_off;      // 1 = no spell-check underlines
   uint8_t gps_no_tsync;   // 1 = don't use GPS to fix the clock after a power loss (0 = auto sync on)
-  uint8_t reserved[14];
+  uint8_t sleep_ppm[4];   // learned sleep-clock correction (int32, ppm; little endian)
+  uint8_t ppm_learned;    // 1 = sleep_ppm was learned from an accurate clock set
+  uint8_t reserved[9];
 };
 
 struct AdminState {
@@ -136,6 +138,8 @@ class UITask : public AbstractUITask {
   void timeSyncStart();
   void timeSyncStop(bool ok);
   void timeSyncRef();
+  void clockSetBy(int32_t delta_s, bool precise);   // the clock was just moved by delta_s from an outside source
+  int32_t sleepPpm();
   void usbPluggedAfterSleep();
   void checkLowBattery(bool at_boot);
   void lowBatteryShutdown();

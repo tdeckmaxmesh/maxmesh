@@ -287,7 +287,9 @@ void TDeckMaxBoard::lightSleepUntilEvent(uint32_t max_ms) {
   if (tw) gpio_wakeup_enable((gpio_num_t)MAX_TOUCH_INT, GPIO_INTR_LOW_LEVEL);   // heart / plane keys
   esp_sleep_enable_gpio_wakeup();
 
+  int64_t t_sleep = esp_timer_get_time();
   esp_light_sleep_start();
+  last_sleep_us = esp_timer_get_time() - t_sleep;
   bool woke_by_pin = esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_GPIO;
   bool touch_low = gpio_get_level((gpio_num_t)MAX_TOUCH_INT) == 0;
   uint32_t wake_info = (uint32_t)esp_sleep_get_wakeup_cause() | (gpio_get_level((gpio_num_t)MAX_BOOT_BTN) == 0 ? 0x100 : 0) |
